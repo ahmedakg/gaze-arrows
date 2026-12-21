@@ -19,6 +19,10 @@ export default defineConfig({
   },
   build: {
     target: "es2020",
+    // No modulepreload polyfill/helper in the entry chunk: the onnxruntime chunk
+    // starts a module worker from its own URL, and that worker must not import
+    // the entry chunk (the polyfill touches `document`, which a worker does not have).
+    modulePreload: false,
   },
   test: {
     include: ["tests/unit/**/*.test.ts"],
