@@ -1,18 +1,20 @@
 import "./style.css";
-import { loadDetector } from "./lib/detector";
-import { loadGazeModel, type GazeModel } from "./lib/estimator";
+import { loadDetector, type FaceDetectorHandle } from "./lib/detector";
+import { loadGazeModel, type GazeBackend, type GazeModel } from "./lib/estimator";
 import { boxCenter, coverTransform, frameToCanvas, type Box, type Point } from "./lib/geometry";
 import { drawArrows } from "./lib/overlay";
 import {
   createCropGrabber,
-  processFrame,
+  createDownscaler,
+  detectFaces,
   type CropGrabber,
+  type Downscaler,
   type FaceArrow,
 } from "./lib/pipeline";
-import type { FaceDetector } from "@mediapipe/tasks-vision";
+import { GazeTracker } from "./lib/tracking";
 
 interface Models {
-  detector: FaceDetector;
+  detector: FaceDetectorHandle;
   model: GazeModel;
 }
 
@@ -31,6 +33,7 @@ interface DebugState {
   ready: boolean;
   running: boolean;
   status: string;
+  /** Drawn screen frames per second (this is what the user sees moving). */
   fps: number;
   mirrored: boolean;
   frameWidth: number;
@@ -39,6 +42,15 @@ interface DebugState {
   stageHeight: number;
   arrows: DebugArrow[];
   error: string | null;
+  /** "webgpu" or "wasm": which onnxruntime-web execution provider runs the gaze model. */
+  backend: GazeBackend | "loading";
+  webgpuError: string | null;
+  /** "GPU" or "CPU": which MediaPipe delegate runs the face detector. */
+  detectorDelegate: string;
+  /** Number of drawn screen frames, detector passes and gaze model runs (for tests and tuning). */
+  renders: number;
+  inferences: number;
+  gazes: number;
 }
 
 declare global {
@@ -67,7 +79,10 @@ const startBtn = byId<HTMLButtonElement>("start");
 const loadNote = byId<HTMLParagraphElement>("loadNote");
 
 // Optional still-image mode for tests and demos: /?testImage=/test/faces.jpg
-const testImageUrl = new URLSearchParams(location.search).get("testImage");
+const params = new URLSearchParams(location.search);
+const testImageUrl = params.get("testImage");
+// Debug switch: /?forceWasm=1 skips WebGPU so the WASM fallback can be compared.
+const forceWasm = params.has("forceWasm");
 
 const debug: DebugState = {
   ready: false,
@@ -81,31 +96,60 @@ const debug: DebugState = {
   stageHeight: 0,
   arrows: [],
   error: null,
+  backend: "loading",
+  webgpuError: null,
+  detectorDelegate: "CPU",
+  renders: 0,
+  inferences: 0,
+  gazes: 0,
 };
 window.__gazeApp = debug;
 
+// Inference cadence. The video and arrows are redrawn every screen frame;
+// the detector and the gaze model run on their own, slower schedule.
+const DETECT_INTERVAL_MS = 100;
+/** At most this many gaze estimates per inference pass, so boxes refresh often with many faces. */
+const MAX_GAZES_PER_PASS = 2;
+
 let models: Models | null = null;
 let cropper: CropGrabber | null = null;
+let downscaler: Downscaler | null = null;
+let tracker: GazeTracker | null = null;
 let stream: MediaStream | null = null;
 let running = false;
-let busy = false;
 let switching = false;
 let mirrored = false;
 let currentFacing = "environment";
 let frameErrors = 0;
+let frameWidth = 0;
+let frameHeight = 0;
+let lastFrameAt = 0;
+let lastDetectDoneAt = -Infinity;
+let inferenceBusy = false;
 
 // Still-image mode uses a canvas copy of the image as the frame source.
 const stillCanvas = document.createElement("canvas");
 const stillCtx = stillCanvas.getContext("2d", { willReadFrequently: true });
 let stillTimestamp = 0;
 
-// Rolling FPS window.
-const FPS_WINDOW = 12;
-const fpsTimes: number[] = [];
+// Rolling FPS window over drawn screen frames.
+const FPS_WINDOW_MS = 1000;
+const renderTimes: number[] = [];
 let fpsShownAt = 0;
 
+function backendLabel(): string {
+  if (debug.backend === "webgpu") return "WebGPU";
+  if (debug.backend === "wasm") return "WASM";
+  return "";
+}
+
+function updateFpsText(): void {
+  const label = backendLabel();
+  fpsEl.textContent = `${debug.fps} fps${label ? ` · ${label}` : ""}`;
+}
+
 function setStatus(text: string): void {
-  statusEl.textContent = text;
+  if (statusEl.textContent !== text) statusEl.textContent = text;
   debug.status = text;
 }
 
@@ -149,14 +193,34 @@ function clearOverlay(): void {
   ctx?.clearRect(0, 0, overlay.width, overlay.height);
 }
 
+function resetPipeline(): void {
+  tracker?.reset();
+  debug.arrows = [];
+  debug.renders = 0;
+  debug.inferences = 0;
+  debug.gazes = 0;
+  renderTimes.length = 0;
+  debug.fps = 0;
+  lastFrameAt = 0;
+  lastDetectDoneAt = -Infinity;
+  inferenceBusy = false;
+  updateFpsText();
+}
+
 function loadModels(): Promise<Models> {
   return (async () => {
     // Yield once so the first paint (Start camera button) is not blocked by WASM setup.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const [detector, model] = await Promise.all([loadDetector(), loadGazeModel()]);
+    const [detector, model] = await Promise.all([loadDetector(), loadGazeModel({ forceWasm })]);
     models = { detector, model };
     cropper = createCropGrabber();
+    downscaler = createDownscaler();
+    tracker = new GazeTracker();
+    debug.backend = model.backend;
+    debug.webgpuError = model.webgpuError;
+    debug.detectorDelegate = detector.delegate;
     debug.ready = true;
+    updateFpsText();
     showIdleMessage("Ready.", false);
     return models;
   })();
@@ -221,9 +285,7 @@ async function openCamera(preferred: string): Promise<void> {
   video.hidden = false;
   video.srcObject = next;
   clearOverlay();
-  fpsTimes.length = 0;
-  fpsEl.textContent = "0 fps";
-  debug.fps = 0;
+  resetPipeline();
 
   await video.play();
   if (video.videoWidth === 0) {
@@ -231,6 +293,8 @@ async function openCamera(preferred: string): Promise<void> {
       video.addEventListener("loadedmetadata", () => resolve(), { once: true });
     });
   }
+  frameWidth = video.videoWidth;
+  frameHeight = video.videoHeight;
 }
 
 async function setupStillSource(url: string): Promise<void> {
@@ -253,9 +317,9 @@ async function setupStillSource(url: string): Promise<void> {
   testImage.hidden = false;
   setMirrored(false);
   clearOverlay();
-  fpsTimes.length = 0;
-  fpsEl.textContent = "0 fps";
-  debug.fps = 0;
+  resetPipeline();
+  frameWidth = width;
+  frameHeight = height;
 }
 
 async function start(): Promise<void> {
@@ -290,73 +354,107 @@ async function start(): Promise<void> {
     return;
   }
 
-  if (!models || !cropper) return;
+  if (!models || !cropper || !tracker || !downscaler) return;
   setStatus("Camera on");
   running = true;
   debug.running = true;
   frameErrors = 0;
-  requestAnimationFrame(() => void onFrame());
+  lastFrameAt = 0;
+  requestAnimationFrame(frame);
 }
 
-async function onFrame(): Promise<void> {
+/** Current frame source and size (camera video, or the still test image). */
+function currentSource(): CanvasImageSource | null {
+  if (testImageUrl) return stillCanvas;
+  if (video.readyState >= 2 && video.videoWidth > 0) return video;
+  return null;
+}
+
+/** Screen loop: redraw the arrows every frame and start inference when it is due. */
+function frame(now: number): void {
   if (!running) return;
+  const dt = lastFrameAt > 0 ? now - lastFrameAt : 16;
+  lastFrameAt = now;
 
-  if (!busy && !switching && models && cropper) {
-    busy = true;
-    try {
-      let arrows: FaceArrow[] = [];
-      let frameWidth = 0;
-      let frameHeight = 0;
-      let timestamp = Math.round(performance.now());
+  if (tracker) tracker.advance(dt);
+  render(tracker ? tracker.arrows() : []);
+  countRender(now);
 
-      if (testImageUrl) {
-        frameWidth = stillCanvas.width;
-        frameHeight = stillCanvas.height;
-        // MediaPipe VIDEO mode needs strictly increasing timestamps.
-        stillTimestamp = Math.max(timestamp, stillTimestamp + 1);
-        timestamp = stillTimestamp;
-        arrows = await processFrame(
-          stillCanvas,
-          frameWidth,
-          frameHeight,
-          models.detector,
-          models.model,
-          cropper,
-          timestamp,
-        );
-      } else if (video.readyState >= 2 && video.videoWidth > 0) {
-        frameWidth = video.videoWidth;
-        frameHeight = video.videoHeight;
-        arrows = await processFrame(
-          video,
-          frameWidth,
-          frameHeight,
-          models.detector,
-          models.model,
-          cropper,
-          timestamp,
-        );
-      }
-
-      if (frameWidth > 0 && frameHeight > 0 && running) {
-        render(arrows, frameWidth, frameHeight);
-        markFrameDone(performance.now());
-      }
-      frameErrors = 0;
-    } catch (error) {
-      console.error("Frame processing failed", error);
-      frameErrors += 1;
-      debug.error = String((error as Error)?.message ?? error);
-      if (frameErrors >= 3) setStatus("Something went wrong. Tap Switch camera to retry.");
-    } finally {
-      busy = false;
-    }
+  if (
+    !inferenceBusy &&
+    !switching &&
+    models &&
+    cropper &&
+    tracker &&
+    downscaler &&
+    now - lastDetectDoneAt >= DETECT_INTERVAL_MS
+  ) {
+    inferenceBusy = true;
+    void runInference().finally(() => {
+      inferenceBusy = false;
+    });
   }
 
-  if (running) requestAnimationFrame(() => void onFrame());
+  requestAnimationFrame(frame);
 }
 
-function render(arrows: FaceArrow[], frameWidth: number, frameHeight: number): void {
+/**
+ * One inference pass: detect faces on a small frame, update tracks, then run the gaze
+ * model for the faces that are due. The drawing loop keeps running while this awaits.
+ */
+async function runInference(): Promise<void> {
+  if (!running || !models || !tracker || !cropper || !downscaler) return;
+  const source = currentSource();
+  if (!source) {
+    lastDetectDoneAt = performance.now();
+    return;
+  }
+  const width = frameWidth;
+  const height = frameHeight;
+  if (!(width > 0) || !(height > 0)) return;
+
+  try {
+    downscaler.draw(source, width, height);
+    let timestamp = Math.round(performance.now());
+    if (testImageUrl) {
+      // MediaPipe VIDEO mode needs strictly increasing timestamps.
+      stillTimestamp = Math.max(timestamp, stillTimestamp + 1);
+      timestamp = stillTimestamp;
+    }
+    const boxes = await detectFaces(
+      models.detector,
+      downscaler.canvas,
+      timestamp,
+      downscaler,
+      width,
+      height,
+    );
+    if (!running) return;
+    debug.inferences += 1;
+    debug.detectorDelegate = models.detector.delegate;
+    tracker.updateDetections(boxes, performance.now());
+
+    // Oldest estimate first, a small number per pass so tracking stays responsive.
+    const due = tracker.dueForGaze(performance.now()).slice(0, MAX_GAZES_PER_PASS);
+    for (const track of due) {
+      if (!running) return;
+      const rgba = cropper.grab(source, track.targetBox);
+      const { yaw, pitch } = await models.model.estimate(rgba);
+      tracker.applyGaze(track, yaw, pitch, performance.now());
+      debug.gazes += 1;
+    }
+    frameErrors = 0;
+  } catch (error) {
+    console.error("Frame processing failed", error);
+    frameErrors += 1;
+    debug.error = String((error as Error)?.message ?? error);
+    if (frameErrors >= 3) setStatus("Something went wrong. Tap Switch camera to retry.");
+  } finally {
+    lastDetectDoneAt = performance.now();
+  }
+}
+
+function render(arrows: FaceArrow[]): void {
   const stageWidth = stage.clientWidth;
   const stageHeight = stage.clientHeight;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
@@ -369,14 +467,19 @@ function render(arrows: FaceArrow[], frameWidth: number, frameHeight: number): v
   const ctx = overlay.getContext("2d");
   if (!ctx) return;
 
-  const transform = coverTransform(frameWidth, frameHeight, stageWidth, stageHeight);
-  drawArrows(ctx, arrows, transform, pixelRatio);
+  if (frameWidth > 0 && frameHeight > 0 && stageWidth > 0 && stageHeight > 0) {
+    const transform = coverTransform(frameWidth, frameHeight, stageWidth, stageHeight);
+    drawArrows(ctx, arrows, transform, pixelRatio);
+  } else {
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+  }
 
   debug.frameWidth = frameWidth;
   debug.frameHeight = frameHeight;
   debug.stageWidth = stageWidth;
   debug.stageHeight = stageHeight;
   debug.arrows = arrows.map((arrow) => {
+    const transform = coverTransform(frameWidth, frameHeight, stageWidth, stageHeight);
     const center = boxCenter(arrow.box);
     return {
       box: arrow.box,
@@ -397,14 +500,15 @@ function render(arrows: FaceArrow[], frameWidth: number, frameHeight: number): v
   }
 }
 
-function markFrameDone(now: number): void {
-  fpsTimes.push(now);
-  if (fpsTimes.length > FPS_WINDOW) fpsTimes.shift();
-  if (fpsTimes.length >= 2 && now - fpsShownAt >= 250) {
-    const span = fpsTimes[fpsTimes.length - 1] - fpsTimes[0];
-    const fps = span > 0 ? ((fpsTimes.length - 1) * 1000) / span : 0;
+function countRender(now: number): void {
+  debug.renders += 1;
+  renderTimes.push(now);
+  while (renderTimes.length > 0 && now - renderTimes[0] > FPS_WINDOW_MS) renderTimes.shift();
+  if (now - fpsShownAt >= 250) {
+    const span = renderTimes.length >= 2 ? renderTimes[renderTimes.length - 1] - renderTimes[0] : 0;
+    const fps = span > 0 ? ((renderTimes.length - 1) * 1000) / span : 0;
     debug.fps = Math.round(fps);
-    fpsEl.textContent = `${debug.fps} fps`;
+    updateFpsText();
     fpsShownAt = now;
   }
 }
