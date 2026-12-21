@@ -2,7 +2,7 @@
 
 Open the app on an Android phone in Chrome, tap **Start camera**, and see an arrow on each face that shows where that person is looking. Everything runs in the phone browser. No account, no server, no video leaves the phone.
 
-Live app: **https://gaze-arrows.vercel.app/**
+Live app: **https://gaze-arrows-k67i3g-preview.freebuff.site/**
 
 ## What it does
 
@@ -32,7 +32,7 @@ The repo crops with the plain face box (no landmark step), so the app only needs
 
 The overlay canvas and the video both use `object-fit: cover` coordinates, so arrows stay on the faces on any screen shape. With the front camera, CSS `scaleX(-1)` is applied to both the video and the canvas together.
 
-Downloads (first visit, then cached by the browser and Vercel):
+Downloads (first visit, then cached by the browser and the host):
 
 | File | Size (raw) | Purpose |
 | --- | --- | --- |
@@ -82,14 +82,13 @@ The browser test downloads its own fixture, a classroom frame (seven people) fro
   - still image `?testImage=/test/classroom.jpg` at 1280x720: at least five faces, one arrow per detected face at the mapped face center, arrow vectors follow the box width, left/right/down arrows all present, arrow pixels really painted on the overlay canvas, status `Camera on · N faces`, fps shown, tip shown, no console errors;
   - camera path with Chromium's fake camera device in a phone-sized viewport (412x915): **Start camera** opens the video, status becomes `No face found`, fps updates, **Switch camera** mirrors both video and arrow canvas and switches back.
 
-## Deploy on Vercel
+## Hosting
 
-`vercel.json` sets the build (`npm run build`) and output (`dist/`), plus these headers:
+The live app runs on Cloudflare Sites as a static build (`dist/`) behind a small worker (`server/worker.mjs`, manifest `deploy.json`). The worker serves the files and adds:
 
-- `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every path, so the page is cross-origin isolated and onnxruntime-web can use several threads.
-- Long cache for `/wasm/*` and one-week cache for `/models/*`.
+- `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on every response, so the page is cross-origin isolated and onnxruntime-web can use several threads.
 
-Import the GitHub repo in Vercel, or run `vercel --prod` with the Vercel CLI. HTTPS is required for phone camera access. The build downloads the two model files (5 MB + 1 MB) into the deployment.
+`vercel.json` sets the same headers for Vercel, plus a one-week cache for `/models/*`. A Vercel project named `gaze-arrows` exists, but it is not connected to the GitHub repo yet: Vercel needs a GitHub account connected to the Vercel account before it can build from GitHub. After that, import `ahmedakg/gaze-arrows` in Vercel (framework Vite, build `npm run build`, output `dist`). HTTPS is required for phone camera access either way.
 
 ## Limits
 
