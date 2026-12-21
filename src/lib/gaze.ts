@@ -102,7 +102,7 @@ export function decodeGaze(
  */
 export function gazeToArrow(yaw: number, pitch: number, length: number): ArrowVector {
   return {
-    dx: -length * Math.sin(pitch === 0 ? yaw : yaw) * Math.cos(pitch),
+    dx: -length * Math.sin(yaw) * Math.cos(pitch),
     dy: -length * Math.sin(pitch),
   };
 }
