@@ -1,0 +1,183 @@
+:root {
+  color-scheme: dark;
+  --pill-bg: rgba(0, 0, 0, 0.62);
+  --accent: #ffd60a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  overflow: hidden;
+}
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app {
+  height: 100dvh;
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+
+.media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.overlay {
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Front camera: mirror the picture and the arrows together, so arrows stay on the faces. */
+.mirrored {
+  transform: scaleX(-1);
+}
+
+.hud {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: 12px;
+  right: 12px;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.pill {
+  display: inline-block;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  backdrop-filter: blur(4px);
+}
+
+.pill.fps {
+  font-variant-numeric: tabular-nums;
+}
+
+.tip {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 78px);
+  z-index: 4;
+  margin: 0;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.35;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+.flip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 18px);
+  transform: translateX(-50%);
+  z-index: 5;
+  min-height: 48px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.66);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+}
+
+.flip:disabled {
+  opacity: 0.5;
+}
+
+.idle {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(circle at 50% 35%, #1c2430 0%, #05070a 70%);
+}
+
+.idle[hidden],
+.hud[hidden],
+.tip[hidden],
+.flip[hidden],
+.media[hidden] {
+  display: none;
+}
+
+.idle-card {
+  width: 100%;
+  max-width: 340px;
+  text-align: center;
+}
+
+.idle-card h1 {
+  margin: 0 0 8px;
+  font-size: 30px;
+  letter-spacing: -0.01em;
+}
+
+.idle-card p {
+  margin: 0 0 24px;
+  font-size: 17px;
+  line-height: 1.4;
+  color: #cdd5df;
+}
+
+.start {
+  width: 100%;
+  min-height: 56px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--accent);
+  color: #111;
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.start:disabled {
+  opacity: 0.6;
+}
+
+.idle-card .note {
+  margin: 16px 0 0;
+  min-height: 1.4em;
+  font-size: 14px;
+  color: #9aa6b5;
+}
+
+.idle-card .note.error {
+  color: #ffb4a8;
+}
