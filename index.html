@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <title>Gaze Arrows</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="stage" class="stage">
+        <video id="video" class="media" playsinline muted autoplay hidden></video>
+        <img id="testImage" class="media" alt="" hidden />
+        <canvas id="overlay" class="media overlay" aria-hidden="true"></canvas>
+
+        <div id="hud" class="hud" hidden>
+          <span id="status" class="pill status" role="status" aria-live="polite">Loading model</span>
+          <span id="fps" class="pill fps" aria-label="Frames per second">0 fps</span>
+        </div>
+
+        <p id="tip" class="tip" hidden>Hold the phone steady and keep faces in view.</p>
+
+        <button id="flip" class="flip" type="button" hidden>Switch camera</button>
+
+        <div id="idle" class="idle">
+          <div class="idle-card">
+            <h1>Gaze Arrows</h1>
+            <p>See where each person is looking.</p>
+            <button id="start" class="start" type="button">Start camera</button>
+            <p id="loadNote" class="note">Loading model…</p>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
