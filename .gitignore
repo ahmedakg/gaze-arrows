@@ -1,0 +1,13 @@
+node_modules
+dist
+.vite
+test-results
+playwright-report
+*.log
+
+# Prepared by scripts/prepare-assets.mjs (copied from node_modules or downloaded)
+public/wasm
+public/models
+
+# Local test images (the browser test downloads its fixture into public/test)
+public/test
