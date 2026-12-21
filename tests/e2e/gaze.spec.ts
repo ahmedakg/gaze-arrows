@@ -41,6 +41,12 @@ interface DebugState {
   stageHeight: number;
   arrows: DebugArrow[];
   error: string | null;
+  backend: "webgpu" | "wasm" | "loading";
+  webgpuError: string | null;
+  detectorDelegate: string;
+  renders: number;
+  inferences: number;
+  gazes: number;
 }
 
 function readState(page: Page): Promise<DebugState> {
@@ -83,10 +89,14 @@ test("still image: draws an arrow on every face and shows plain status", async (
   expect(state.frameHeight).toBe(720);
   expect(state.status).toBe(`Camera on · ${state.arrows.length} ${state.arrows.length === 1 ? "face" : "faces"}`);
 
+  // Real backend choice is reported: WebGPU if a session ran on it, otherwise WASM.
+  expect(["webgpu", "wasm"]).toContain(state.backend);
+
   // Plain on-screen status and speed.
   await expect(page.locator("#hud")).toBeVisible();
   await expect(page.locator("#status")).toHaveText(state.status);
   await expect(page.locator("#fps")).toContainText("fps");
+  await expect(page.locator("#fps")).toContainText(state.backend === "webgpu" ? "WebGPU" : "WASM");
   await expect(page.locator("#tip")).toHaveText("Hold the phone steady and keep faces in view.");
   await expect(page.locator("#idle")).toBeHidden();
 
@@ -143,6 +153,32 @@ test("still image: draws an arrow on every face and shows plain status", async (
   expect(painted.paintedHeads).toBe(state.arrows.length);
   expect(painted.paintedStarts).toBe(state.arrows.length);
 
+  // Drawing is decoupled from inference: the screen frames are redrawn far more often
+  // than the detector and the gaze model run, and only a few gaze runs happen per face.
+  const cadence = await page.evaluate(
+    () =>
+      new Promise<{ renders: number; inferences: number; gazes: number; fps: number }>((resolve) => {
+        const start = { renders: window.__gazeApp!.renders, inferences: window.__gazeApp!.inferences, gazes: window.__gazeApp!.gazes };
+        setTimeout(() => {
+          const app = window.__gazeApp!;
+          resolve({
+            renders: app.renders - start.renders,
+            inferences: app.inferences - start.inferences,
+            gazes: app.gazes - start.gazes,
+            fps: app.fps,
+          });
+        }, 2500);
+      }),
+  );
+  // Software-rendered CI is slow, so only check the ratio: drawing keeps going while
+  // the detector and the gaze model run on their own, slower schedule.
+  expect(cadence.renders).toBeGreaterThan(5);
+  expect(cadence.inferences).toBeGreaterThan(0);
+  expect(cadence.renders).toBeGreaterThan(cadence.inferences * 2);
+  // Six faces, at most two gaze runs per detector pass.
+  expect(cadence.gazes).toBeLessThanOrEqual(cadence.inferences * 2 + 2);
+  expect(state.fps).toBeGreaterThan(0);
+
   // Save a screenshot for review.
   await page.screenshot({ path: "test-results/still-image.png" });
 
@@ -188,4 +224,41 @@ test("phone camera path: starts the camera, flips it, and reports when no face i
   await page.waitForFunction(() => window.__gazeApp?.mirrored === false, null, { timeout: 30_000 });
   await expect(page.locator("#video")).not.toHaveClass(/mirrored/);
   await expect(page.locator("#overlay")).not.toHaveClass(/mirrored/);
+
+  // The camera view keeps redrawing at screen rate while inference runs on its own schedule.
+  await page.waitForFunction(() => (window.__gazeApp?.renders ?? 0) > 20, null, { timeout: 30_000 });
+  const finalState = await readState(page);
+  expect(finalState.renders).toBeGreaterThan(finalState.inferences * 2);
+  expect(finalState.error).toBeNull();
+});
+
+test("WASM fallback: ?forceWasm=1 loads the model on WebAssembly and the camera still runs", async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error" && !msg.text().startsWith("INFO: Created TensorFlow Lite")) {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => consoleErrors.push(String(err)));
+
+  await page.goto("/?forceWasm=1");
+  await page.waitForFunction(() => window.__gazeApp?.ready === true, null, { timeout: 90_000 });
+  const ready = await readState(page);
+  expect(ready.backend).toBe("wasm");
+  await expect(page.locator("#fps")).toContainText("WASM");
+
+  await page.getByRole("button", { name: "Start camera" }).click();
+  await expect(page.locator("#status")).toHaveText("No face found", { timeout: 45_000 });
+  await page.waitForFunction(
+    () => (window.__gazeApp?.fps ?? 0) > 0 && (window.__gazeApp?.renders ?? 0) > 12,
+    null,
+    { timeout: 30_000 },
+  );
+  const state = await readState(page);
+  expect(state.backend).toBe("wasm");
+  expect(state.error).toBeNull();
+  expect(state.renders).toBeGreaterThan(state.inferences);
+  expect(consoleErrors).toEqual([]);
 });
